@@ -382,49 +382,128 @@ namespace mqtt::mqttcli::lib {
         }
     }
 
-    void Mqtt::onPublish(const iot::mqtt::packets::Publish& publish) {
-        std::string prefix = "MQTT Publish";
-        std::string headLine = publish.getTopic() + " │ QoS: " + std::to_string(static_cast<uint16_t>(publish.getQoS())) +
-                               " │ Retain: " + (publish.getRetain() != 0 ? "true" : "false") +
-                               " │ Dup: " + (publish.getDup() != 0 ? "true" : "false");
+static std::string sqlEscape(const std::string& input) {
+    std::string output;
+    output.reserve(input.size() * 2);
 
-        VLOG(0) << formatAsLogString(prefix, headLine, publish.getMessage());
-
-        try {
-            nlohmann::json messageAsJSON = nlohmann::json::parse(publish.getMessage());
-
-            // Here you can analyse and retrieve data from the json (j
-            // and decide on base of the fPort what to do with the data
-            // Maybe store it into a particular db table ...
-            // E.g.:
-
-            VLOG(0) << "ApplicationId: " << messageAsJSON["end_device_ids"]["application_ids"]["application_id"];
-
-            VLOG(0) << "Uplink message field\n" << messageAsJSON["uplink_message"].dump(4);
-            VLOG(0) << "Decoded payload field\n" << messageAsJSON["uplink_message"]["decoded_payload"].dump(4);
-
-            VLOG(0) << "DeviceID: " << messageAsJSON["end_device_ids"]["device_id"];
-            VLOG(0) << "DeviceEUI: " << messageAsJSON["end_device_ids"]["dev_eui"];
-            VLOG(0) << "Received at: " << messageAsJSON["received_at"];
-            for (const auto& rx_metadata : messageAsJSON["uplink_message"]["rx_metadata"]) {
-                VLOG(0) << "Received via GW: " << rx_metadata["gateway_ids"]["gateway_id"];
-            }
-
-            VLOG(0) << "MessageCnt: " << messageAsJSON["uplink_message"]["f_cnt"];
-            VLOG(0) << "F-Port field: " << messageAsJSON["uplink_message"]["f_port"];
-            VLOG(0) << "Frm payload field: " << messageAsJSON["uplink_message"]["frm_payload"];
-            VLOG(0) << "Frm payload base64 decoded: " << base64::base64_decode(messageAsJSON["uplink_message"]["frm_payload"]);
-        } catch (const nlohmann::json::parse_error& error) {
-            VLOG(0) << "Message is not a valid JSON: " << error.what();
-        } catch (const nlohmann::json::exception& error) {
-            VLOG(0) << "Error accessing JSON fields: " << error.what();
+    for (char c : input) {
+        if (c == '\'') {
+            output += "''";
+        } else if (c == '\\') {
+            output += "\\\\";
+        } else {
+            output += c;
         }
+    }
 
-        // This insert is just a dummy insert ...
+    return output;
+}
+
+static std::string toMariaDbTimestamp(const std::string& isoTimestamp) {
+    // TTN example: 2026-04-24T10:15:00.123456789Z
+    // MariaDB TIMESTAMP: 2026-04-24 10:15:00
+    if (isoTimestamp.size() >= 19) {
+        std::string ts = isoTimestamp.substr(0, 19);
+        ts[10] = ' ';
+        return ts;
+    }
+
+    return isoTimestamp;
+}
+
+static std::string sqlNullableDouble(const nlohmann::json& json, const std::string& key) {
+    if (json.contains(key) && !json[key].is_null()) {
+        return std::to_string(json[key].get<double>());
+    }
+
+    return "NULL";
+}
+
+static std::string sqlNullableNestedDouble(const nlohmann::json& json,
+                                           const std::vector<std::string>& path) {
+    const nlohmann::json* current = &json;
+
+    for (const auto& key : path) {
+        if (!current->contains(key) || (*current)[key].is_null()) {
+            return "NULL";
+        }
+        current = &(*current)[key];
+    }
+
+    if (current->is_number()) {
+        return std::to_string(current->get<double>());
+    }
+
+    return "NULL";
+}
+
+void Mqtt::onPublish(const iot::mqtt::packets::Publish& publish) {
+    std::string prefix = "MQTT Publish";
+    std::string headLine = publish.getTopic() + " │ QoS: " + std::to_string(static_cast<uint16_t>(publish.getQoS())) +
+                           " │ Retain: " + (publish.getRetain() != 0 ? "true" : "false") +
+                           " │ Dup: " + (publish.getDup() != 0 ? "true" : "false");
+
+    VLOG(0) << formatAsLogString(prefix, headLine, publish.getMessage());
+
+    try {
+        nlohmann::json messageAsJSON = nlohmann::json::parse(publish.getMessage());
+
+        VLOG(0) << "ApplicationId: " << messageAsJSON["end_device_ids"]["application_ids"]["application_id"];
+        VLOG(0) << "Uplink message field\n" << messageAsJSON["uplink_message"].dump(4);
+        VLOG(0) << "Decoded payload field\n" << messageAsJSON["uplink_message"]["decoded_payload"].dump(4);
+
+        const auto& decodedPayload = messageAsJSON["uplink_message"]["decoded_payload"];
+
+        const std::string deviceId = messageAsJSON["end_device_ids"]["device_id"].get<std::string>();
+        const std::string receivedAt = toMariaDbTimestamp(messageAsJSON["received_at"].get<std::string>());
+        const std::string rawJson = messageAsJSON.dump();
+
+        // Make sure the device exists because measurements.device_id has a foreign key.
+        std::stringstream deviceSql;
+        deviceSql << "INSERT IGNORE INTO `devices` (`device_id`, `name`, `active`) VALUES ("
+                  << "'" << sqlEscape(deviceId) << "', "
+                  << "'" << sqlEscape(deviceId) << "', "
+                  << "1"
+                  << ")";
+
         mariaDB.exec(
-            "INSERT INTO `snodec`(`username`, `password`) VALUES ('Annett','" + publish.getMessage() + "')",
+            deviceSql.str(),
+            [&connectionName = this->connectionName](void) -> void {
+                VLOG(0) << connectionName << " MariaDB: Device ensured";
+            },
+            [&connectionName = this->connectionName](const std::string& errorString, unsigned int errorNumber) -> void {
+                VLOG(0) << connectionName << " MariaDB: Device insert failed: " << errorString << " : " << errorNumber;
+            });
+
+	const std::string lat = sqlNullableNestedDouble(
+    		messageAsJSON,
+    		{"uplink_message", "locations", "frm-payload", "latitude"}
+	);
+
+	const std::string lon = sqlNullableNestedDouble(
+    		messageAsJSON,
+    		{"uplink_message", "locations", "frm-payload", "longitude"}
+	);
+
+	std::stringstream measurementSql;
+	measurementSql << "INSERT INTO `measurements` "
+               << "(`device_id`, `ts`, `lat`, `lon`, `temp_c`, `tds_ppm`, `turb_ntu`, `ph_level`, `raw_json`) VALUES ("
+               << "'" << sqlEscape(deviceId) << "', "
+               << "'" << sqlEscape(receivedAt) << "', "
+               << lat << ", "
+               << lon << ", "
+               << sqlNullableDouble(decodedPayload, "temperature") << ", "
+               << sqlNullableDouble(decodedPayload, "tds_ppm") << ", "
+               << sqlNullableDouble(decodedPayload, "turbidity") << ", "
+               << sqlNullableDouble(decodedPayload, "ph_level") << ", "
+               << "'" << sqlEscape(rawJson) << "'"
+               << ")";
+
+
+        mariaDB.exec(
+            measurementSql.str(),
             [&mariaDB = this->mariaDB, &connectionName = this->connectionName](void) -> void {
-                VLOG(0) << connectionName << " MariaDB: Query completed";
+                VLOG(0) << connectionName << " MariaDB: Measurement inserted";
                 mariaDB.affectedRows(
                     [](my_ulonglong affectedRows) -> void {
                         VLOG(0) << "  query affected rows: " << affectedRows;
@@ -434,10 +513,15 @@ namespace mqtt::mqttcli::lib {
                     });
             },
             [&connectionName = this->connectionName](const std::string& errorString, unsigned int errorNumber) -> void {
-                VLOG(0) << connectionName << " MariaDB: Query failed: " << errorString << " : " << errorNumber;
+                VLOG(0) << connectionName << " MariaDB: Measurement insert failed: " << errorString << " : " << errorNumber;
             });
-        // End of dummy insert
-    };
+
+    } catch (const nlohmann::json::parse_error& error) {
+        VLOG(0) << "Message is not a valid JSON: " << error.what();
+    } catch (const nlohmann::json::exception& error) {
+        VLOG(0) << "Error accessing JSON fields: " << error.what();
+    }
+};
 
     void Mqtt::onSuback(const iot::mqtt::packets::Suback& suback) {
         VLOG(1) << "MQTT Suback";
