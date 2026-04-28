@@ -87,7 +87,7 @@ static int getTerminalWidth() {
 }
 
 // split one paragraph of text into lines of at most `width` characters
-static std::vector<std::string> wrapParagraph(const std::string& text, std::size_t width) {
+static std::vector<std::string> wrapParagraph(const std::string &text, std::size_t width) {
     std::istringstream words(text);
     std::string word, line;
     std::vector<std::string> lines;
@@ -121,20 +121,22 @@ static std::vector<std::string> wrapParagraph(const std::string& text, std::size
 ///
 /// Returns the whole formatted string (with trailing newline on each line).
 ///
-std::vector<std::string> static myformat(const std::string& prefix,
-                                         const std::string& headLine,
-                                         const std::string& message,
+std::vector<std::string> static myformat(const std::string &prefix, const std::string &headLine,
+                                         const std::string &message,
                                          std::size_t initialPrefixLength = 0) {
     // how many spaces before the box‐drawing char on subsequent lines?
     const size_t prefixLen = prefix.size();
-    const size_t indentCount = prefixLen + 1; // +1 for the space before ┬, +33 for easylogging++ prefix format
+    const size_t indentCount =
+        prefixLen + 1; // +1 for the space before ┬, +33 for easylogging++ prefix format
     const std::string indent(indentCount, ' ');
 
     std::vector<std::string> lines;
 
     const int termWidth = getTerminalWidth();
 
-    size_t avail = (termWidth > int(indentCount + 2)) ? static_cast<std::size_t>(termWidth) - (indentCount + 2) : 20u;
+    size_t avail = (termWidth > int(indentCount + 2))
+                       ? static_cast<std::size_t>(termWidth) - (indentCount + 2)
+                       : 20u;
 
     auto wrapped = wrapParagraph(prefix + " ┬ " + headLine, avail - (prefix.length() + 2));
 
@@ -143,7 +145,7 @@ std::vector<std::string> static myformat(const std::string& prefix,
     }
 
     bool first = true;
-    for (const auto& line : wrapped) {
+    for (const auto &line : wrapped) {
         lines.emplace_back((first ? "" : indent + "│ ") + line);
         first = false;
     }
@@ -156,7 +158,8 @@ std::vector<std::string> static myformat(const std::string& prefix,
         // split into lines
         std::istringstream prettyIStringStream(pretty);
 
-        for (auto [line, lineNumnber] = std::tuple{std::string(""), 0}; std::getline(prettyIStringStream, line); lineNumnber++) {
+        for (auto [line, lineNumnber] = std::tuple{std::string(""), 0};
+             std::getline(prettyIStringStream, line); lineNumnber++) {
             if (lineNumnber == 0 && !prettyIStringStream.eof()) {
                 lines.push_back(indent + "├ " + line);
             } else if (prettyIStringStream.eof()) {
@@ -165,7 +168,7 @@ std::vector<std::string> static myformat(const std::string& prefix,
                 lines.push_back(indent + "│ " + line);
             }
         }
-    } catch (nlohmann::json::parse_error&) {
+    } catch (nlohmann::json::parse_error &) {
         // not JSON → wrap text
 
         // break original message on hard newlines and wrap each paragraph
@@ -201,11 +204,15 @@ std::vector<std::string> static myformat(const std::string& prefix,
 }
 
 // 2025-05-28 17:46:11 0000000014358
-static const std::string formatAsLogString(const std::string& prefix, const std::string& headLine, const std::string& message) {
+static const std::string formatAsLogString(const std::string &prefix, const std::string &headLine,
+                                           const std::string &message) {
     std::ostringstream formatAsLogStringStream;
 
-    for (const std::string& line : myformat(prefix, headLine, message, 34)) {
-        formatAsLogStringStream << (formatAsLogStringStream.view().empty() ? "" : "                                  ") << line << "\n";
+    for (const std::string &line : myformat(prefix, headLine, message, 34)) {
+        formatAsLogStringStream << (formatAsLogStringStream.view().empty()
+                                        ? ""
+                                        : "                                  ")
+                                << line << "\n";
     }
 
     std::string formatStr = formatAsLogStringStream.str();
@@ -217,172 +224,153 @@ static const std::string formatAsLogString(const std::string& prefix, const std:
 
 namespace mqtt::mqttcli::lib {
 
-    Mqtt::Mqtt(const std::string& connectionName,
-               const std::string& clientId,
-               uint8_t qoSDefault,
-               uint16_t keepAlive,
-               bool cleanSession,
-               const std::string& willTopic,
-               const std::string& willMessage,
-               uint8_t willQoS,
-               bool willRetain,
-               const std::string& username,
-               const std::string& password,
-               const std::list<std::string>& subTopics,
-               const std::string& pubTopic,
-               const std::string& pubMessage,
-               bool pubRetain,
-               const std::string& database,
-               const std::string& usernameDb,
-               const std::string& passwordDb,
-               const std::string& host,
-               uint16_t port,
-               const std::string& socket,
-               uint32_t flags,
-               const std::string& sessionStoreFileName)
-        : iot::mqtt::client::Mqtt(connectionName, clientId, keepAlive, sessionStoreFileName)
-        , mariaDB(
-              {
-                  // Connection detail
-                  .connectionName = connectionName,
-                  .hostname = host,
-                  .username = usernameDb,
-                  .password = passwordDb,
-                  .database = database,
-                  .port = port,
-                  .socket = socket,
-                  .flags = flags,
-              },
-              [&connectionName = this->connectionName](const database::mariadb::MariaDBState& state) {
-                  if (state.connected) {
-                      VLOG(0) << connectionName << " MariaDB: Connected";
-                  } else if (state.error != 0) {
-                      VLOG(0) << connectionName << " MariaDB: " << state.errorMessage << " [" << state.error << "]";
-                  } else {
-                      VLOG(0) << connectionName << " MariaDB: Lost connection";
-                  }
-              })
-        , qoSDefault(qoSDefault)
-        , cleanSession(cleanSession)
-        , willTopic(willTopic)
-        , willMessage(willMessage)
-        , willQoS(willQoS)
-        , willRetain(willRetain)
-        , username(username)
-        , password(password)
-        , subTopics(subTopics)
-        , pubTopic(pubTopic)
-        , pubMessage(pubMessage)
-        , pubRetain(pubRetain) {
-        VLOG(1) << "Client Id: " << clientId;
-        VLOG(1) << "  Keep Alive: " << keepAlive;
-        VLOG(1) << "  Clean Session: " << cleanSession;
-        VLOG(1) << "  Will Topic: " << willTopic;
-        VLOG(1) << "  Will Message: " << willMessage;
-        VLOG(1) << "  Will QoS: " << static_cast<uint16_t>(willQoS);
-        VLOG(1) << "  Will Retain " << willRetain;
-        VLOG(1) << "  Username: " << username;
-        VLOG(1) << "  Password: " << password;
+Mqtt::Mqtt(const std::string &connectionName, const std::string &clientId, uint8_t qoSDefault,
+           uint16_t keepAlive, bool cleanSession, const std::string &willTopic,
+           const std::string &willMessage, uint8_t willQoS, bool willRetain,
+           const std::string &username, const std::string &password,
+           const std::list<std::string> &subTopics, const std::string &pubTopic,
+           const std::string &pubMessage, bool pubRetain, const std::string &database,
+           const std::string &usernameDb, const std::string &passwordDb, const std::string &host,
+           uint16_t port, const std::string &socket, uint32_t flags,
+           const std::string &sessionStoreFileName)
+    : iot::mqtt::client::Mqtt(connectionName, clientId, keepAlive, sessionStoreFileName),
+      mariaDB(
+          {
+              // Connection detail
+              .connectionName = connectionName,
+              .hostname = host,
+              .username = usernameDb,
+              .password = passwordDb,
+              .database = database,
+              .port = port,
+              .socket = socket,
+              .flags = flags,
+          },
+          [&connectionName = this->connectionName](const database::mariadb::MariaDBState &state) {
+              if (state.connected) {
+                  VLOG(0) << connectionName << " MariaDB: Connected";
+              } else if (state.error != 0) {
+                  VLOG(0) << connectionName << " MariaDB: " << state.errorMessage << " ["
+                          << state.error << "]";
+              } else {
+                  VLOG(0) << connectionName << " MariaDB: Lost connection";
+              }
+          }),
+      qoSDefault(qoSDefault), cleanSession(cleanSession), willTopic(willTopic),
+      willMessage(willMessage), willQoS(willQoS), willRetain(willRetain), username(username),
+      password(password), subTopics(subTopics), pubTopic(pubTopic), pubMessage(pubMessage),
+      pubRetain(pubRetain) {
+    VLOG(1) << "Client Id: " << clientId;
+    VLOG(1) << "  Keep Alive: " << keepAlive;
+    VLOG(1) << "  Clean Session: " << cleanSession;
+    VLOG(1) << "  Will Topic: " << willTopic;
+    VLOG(1) << "  Will Message: " << willMessage;
+    VLOG(1) << "  Will QoS: " << static_cast<uint16_t>(willQoS);
+    VLOG(1) << "  Will Retain " << willRetain;
+    VLOG(1) << "  Username: " << username;
+    VLOG(1) << "  Password: " << password;
+}
+
+void Mqtt::onConnected() {
+    VLOG(1) << "MQTT: Initiating Session";
+
+    sendConnect(cleanSession, willTopic, willMessage, willQoS, willRetain, username, password);
+}
+
+bool Mqtt::onSignal(int signum) {
+    VLOG(1) << "MQTT: On Exit due to '" << strsignal(signum) << "' (SIG"
+            << utils::system::sigabbrev_np(signum) << " = " << signum << ")";
+
+    sendDisconnect();
+
+    return Super::onSignal(signum);
+}
+
+static uint8_t getQos(const std::string &qoSString) {
+    unsigned long qoS = std::stoul(qoSString);
+
+    if (qoS > 2) {
+        throw std::out_of_range("qos " + qoSString + " not in range [0..2]");
     }
 
-    void Mqtt::onConnected() {
-        VLOG(1) << "MQTT: Initiating Session";
+    return static_cast<uint8_t>(qoS);
+}
 
-        sendConnect(cleanSession, willTopic, willMessage, willQoS, willRetain, username, password);
-    }
+void Mqtt::onConnack(const iot::mqtt::packets::Connack &connack) {
+    if (connack.getReturnCode() == 0) {
+        bool sendDisconnectFlag = true;
 
-    bool Mqtt::onSignal(int signum) {
-        VLOG(1) << "MQTT: On Exit due to '" << strsignal(signum) << "' (SIG" << utils::system::sigabbrev_np(signum) << " = " << signum
-                << ")";
+        if (!subTopics.empty()) {
+            VLOG(0) << "MQTT Subscribe";
 
-        sendDisconnect();
+            try {
+                std::list<iot::mqtt::Topic> topicList;
+                std::transform(subTopics.begin(), subTopics.end(), std::back_inserter(topicList),
+                               [qoSDefault = this->qoSDefault](
+                                   const std::string &compositTopic) -> iot::mqtt::Topic {
+                                   std::size_t pos = compositTopic.rfind("##");
 
-        return Super::onSignal(signum);
-    }
+                                   const std::string topic = compositTopic.substr(0, pos);
+                                   uint8_t qoS = qoSDefault;
 
-    static uint8_t getQos(const std::string& qoSString) {
-        unsigned long qoS = std::stoul(qoSString);
+                                   if (pos != std::string::npos) {
+                                       try {
+                                           qoS = getQos(compositTopic.substr(pos + 2));
+                                       } catch (const std::logic_error &error) {
+                                           VLOG(0)
+                                               << "[" << Color::Code::FG_RED << "Error"
+                                               << Color::Code::FG_DEFAULT
+                                               << "] Malformed composit topic: " << compositTopic
+                                               << "\n"
+                                               << error.what();
+                                           throw;
+                                       }
+                                   }
+                                   VLOG(0) << "  t: " << static_cast<int>(qoS) << " | " << topic;
+                                   return iot::mqtt::Topic(topic, qoS);
+                               });
+                sendSubscribe(topicList);
 
-        if (qoS > 2) {
-            throw std::out_of_range("qos " + qoSString + " not in range [0..2]");
+                sendDisconnectFlag = false;
+            } catch (const std::logic_error &) {
+            }
         }
 
-        return static_cast<uint8_t>(qoS);
-    }
+        if (!pubTopic.empty()) {
+            VLOG(0) << "MQTT Publish";
 
-    void Mqtt::onConnack(const iot::mqtt::packets::Connack& connack) {
-        if (connack.getReturnCode() == 0) {
-            bool sendDisconnectFlag = true;
+            std::size_t pos = pubTopic.rfind("##");
 
-            if (!subTopics.empty()) {
-                VLOG(0) << "MQTT Subscribe";
+            const std::string topic = pubTopic.substr(0, pos);
 
-                try {
-                    std::list<iot::mqtt::Topic> topicList;
-                    std::transform(subTopics.begin(),
-                                   subTopics.end(),
-                                   std::back_inserter(topicList),
-                                   [qoSDefault = this->qoSDefault](const std::string& compositTopic) -> iot::mqtt::Topic {
-                                       std::size_t pos = compositTopic.rfind("##");
+            uint8_t qoS = qoSDefault;
 
-                                       const std::string topic = compositTopic.substr(0, pos);
-                                       uint8_t qoS = qoSDefault;
-
-                                       if (pos != std::string::npos) {
-                                           try {
-                                               qoS = getQos(compositTopic.substr(pos + 2));
-                                           } catch (const std::logic_error& error) {
-                                               VLOG(0) << "[" << Color::Code::FG_RED << "Error" << Color::Code::FG_DEFAULT
-                                                       << "] Malformed composit topic: " << compositTopic << "\n"
-                                                       << error.what();
-                                               throw;
-                                           }
-                                       }
-                                       VLOG(0) << "  t: " << static_cast<int>(qoS) << " | " << topic;
-                                       return iot::mqtt::Topic(topic, qoS);
-                                   });
-                    sendSubscribe(topicList);
-
-                    sendDisconnectFlag = false;
-                } catch (const std::logic_error&) {
-                }
-            }
-
-            if (!pubTopic.empty()) {
-                VLOG(0) << "MQTT Publish";
-
-                std::size_t pos = pubTopic.rfind("##");
-
-                const std::string topic = pubTopic.substr(0, pos);
-
-                uint8_t qoS = qoSDefault;
-
-                try {
-                    if (pos != std::string::npos) {
-                        try {
-                            qoS = getQos(pubTopic.substr(pos + 2));
-                        } catch (const std::logic_error& error) {
-                            VLOG(0) << "[" << Color::Code::FG_RED << "Error" << Color::Code::FG_DEFAULT
-                                    << "] Malformed composit topic: " << pubTopic << "\n"
-                                    << error.what();
-                            throw;
-                        }
+            try {
+                if (pos != std::string::npos) {
+                    try {
+                        qoS = getQos(pubTopic.substr(pos + 2));
+                    } catch (const std::logic_error &error) {
+                        VLOG(0) << "[" << Color::Code::FG_RED << "Error" << Color::Code::FG_DEFAULT
+                                << "] Malformed composit topic: " << pubTopic << "\n"
+                                << error.what();
+                        throw;
                     }
-                    sendPublish(topic, pubMessage, qoS, pubRetain);
-
-                    sendDisconnectFlag = qoS > 0 ? false : sendDisconnectFlag;
-                } catch (const std::logic_error&) {
                 }
+                sendPublish(topic, pubMessage, qoS, pubRetain);
+
+                sendDisconnectFlag = qoS > 0 ? false : sendDisconnectFlag;
+            } catch (const std::logic_error &) {
             }
-            if (sendDisconnectFlag) {
-                sendDisconnect();
-            }
-        } else {
+        }
+        if (sendDisconnectFlag) {
             sendDisconnect();
         }
+    } else {
+        sendDisconnect();
     }
+}
 
-static std::string sqlEscape(const std::string& input) {
+static std::string sqlEscape(const std::string &input) {
     std::string output;
     output.reserve(input.size() * 2);
 
@@ -399,7 +387,7 @@ static std::string sqlEscape(const std::string& input) {
     return output;
 }
 
-static std::string toMariaDbTimestamp(const std::string& isoTimestamp) {
+static std::string toMariaDbTimestamp(const std::string &isoTimestamp) {
     // TTN example: 2026-04-24T10:15:00.123456789Z
     // MariaDB TIMESTAMP: 2026-04-24 10:15:00
     if (isoTimestamp.size() >= 19) {
@@ -411,7 +399,7 @@ static std::string toMariaDbTimestamp(const std::string& isoTimestamp) {
     return isoTimestamp;
 }
 
-static std::string sqlNullableDouble(const nlohmann::json& json, const std::string& key) {
+static std::string sqlNullableDouble(const nlohmann::json &json, const std::string &key) {
     if (json.contains(key) && !json[key].is_null()) {
         return std::to_string(json[key].get<double>());
     }
@@ -419,11 +407,11 @@ static std::string sqlNullableDouble(const nlohmann::json& json, const std::stri
     return "NULL";
 }
 
-static std::string sqlNullableNestedDouble(const nlohmann::json& json,
-                                           const std::vector<std::string>& path) {
-    const nlohmann::json* current = &json;
+static std::string sqlNullableNestedDouble(const nlohmann::json &json,
+                                           const std::vector<std::string> &path) {
+    const nlohmann::json *current = &json;
 
-    for (const auto& key : path) {
+    for (const auto &key : path) {
         if (!current->contains(key) || (*current)[key].is_null()) {
             return "NULL";
         }
@@ -437,9 +425,10 @@ static std::string sqlNullableNestedDouble(const nlohmann::json& json,
     return "NULL";
 }
 
-void Mqtt::onPublish(const iot::mqtt::packets::Publish& publish) {
+void Mqtt::onPublish(const iot::mqtt::packets::Publish &publish) {
     std::string prefix = "MQTT Publish";
-    std::string headLine = publish.getTopic() + " │ QoS: " + std::to_string(static_cast<uint16_t>(publish.getQoS())) +
+    std::string headLine = publish.getTopic() +
+                           " │ QoS: " + std::to_string(static_cast<uint16_t>(publish.getQoS())) +
                            " │ Retain: " + (publish.getRetain() != 0 ? "true" : "false") +
                            " │ Dup: " + (publish.getDup() != 0 ? "true" : "false");
 
@@ -448,14 +437,18 @@ void Mqtt::onPublish(const iot::mqtt::packets::Publish& publish) {
     try {
         nlohmann::json messageAsJSON = nlohmann::json::parse(publish.getMessage());
 
-        VLOG(0) << "ApplicationId: " << messageAsJSON["end_device_ids"]["application_ids"]["application_id"];
+        VLOG(0) << "ApplicationId: "
+                << messageAsJSON["end_device_ids"]["application_ids"]["application_id"];
         VLOG(0) << "Uplink message field\n" << messageAsJSON["uplink_message"].dump(4);
-        VLOG(0) << "Decoded payload field\n" << messageAsJSON["uplink_message"]["decoded_payload"].dump(4);
+        VLOG(0) << "Decoded payload field\n"
+                << messageAsJSON["uplink_message"]["decoded_payload"].dump(4);
 
-        const auto& decodedPayload = messageAsJSON["uplink_message"]["decoded_payload"];
+        const auto &decodedPayload = messageAsJSON["uplink_message"]["decoded_payload"];
 
-        const std::string deviceId = messageAsJSON["end_device_ids"]["device_id"].get<std::string>();
-        const std::string receivedAt = toMariaDbTimestamp(messageAsJSON["received_at"].get<std::string>());
+        const std::string deviceId =
+            messageAsJSON["end_device_ids"]["device_id"].get<std::string>();
+        const std::string receivedAt =
+            toMariaDbTimestamp(messageAsJSON["received_at"].get<std::string>());
         const std::string rawJson = messageAsJSON.dump();
 
         // Make sure the device exists because measurements.device_id has a foreign key.
@@ -471,34 +464,30 @@ void Mqtt::onPublish(const iot::mqtt::packets::Publish& publish) {
             [&connectionName = this->connectionName](void) -> void {
                 VLOG(0) << connectionName << " MariaDB: Device ensured";
             },
-            [&connectionName = this->connectionName](const std::string& errorString, unsigned int errorNumber) -> void {
-                VLOG(0) << connectionName << " MariaDB: Device insert failed: " << errorString << " : " << errorNumber;
+            [&connectionName = this->connectionName](const std::string &errorString,
+                                                     unsigned int errorNumber) -> void {
+                VLOG(0) << connectionName << " MariaDB: Device insert failed: " << errorString
+                        << " : " << errorNumber;
             });
 
-	const std::string lat = sqlNullableNestedDouble(
-    		messageAsJSON,
-    		{"uplink_message", "locations", "frm-payload", "latitude"}
-	);
+        const std::string lat = sqlNullableNestedDouble(
+            messageAsJSON, {"uplink_message", "locations", "frm-payload", "latitude"});
 
-	const std::string lon = sqlNullableNestedDouble(
-    		messageAsJSON,
-    		{"uplink_message", "locations", "frm-payload", "longitude"}
-	);
+        const std::string lon = sqlNullableNestedDouble(
+            messageAsJSON, {"uplink_message", "locations", "frm-payload", "longitude"});
 
-	std::stringstream measurementSql;
-	measurementSql << "INSERT INTO `measurements` "
-               << "(`device_id`, `ts`, `lat`, `lon`, `temp_c`, `tds_ppm`, `turb_ntu`, `ph_level`, `raw_json`) VALUES ("
-               << "'" << sqlEscape(deviceId) << "', "
-               << "'" << sqlEscape(receivedAt) << "', "
-               << lat << ", "
-               << lon << ", "
-               << sqlNullableDouble(decodedPayload, "temperature") << ", "
-               << sqlNullableDouble(decodedPayload, "tds_ppm") << ", "
-               << sqlNullableDouble(decodedPayload, "turbidity") << ", "
-               << sqlNullableDouble(decodedPayload, "ph_level") << ", "
-               << "'" << sqlEscape(rawJson) << "'"
-               << ")";
-
+        std::stringstream measurementSql;
+        measurementSql << "INSERT INTO `measurements` "
+                       << "(`device_id`, `ts`, `lat`, `lon`, `temp_c`, `tds_ppm`, `turb_ntu`, "
+                          "`ph_level`, `raw_json`) VALUES ("
+                       << "'" << sqlEscape(deviceId) << "', "
+                       << "'" << sqlEscape(receivedAt) << "', " << lat << ", " << lon << ", "
+                       << sqlNullableDouble(decodedPayload, "temperature") << ", "
+                       << sqlNullableDouble(decodedPayload, "tds_ppm") << ", "
+                       << sqlNullableDouble(decodedPayload, "turbidity") << ", "
+                       << sqlNullableDouble(decodedPayload, "ph_level") << ", "
+                       << "'" << sqlEscape(rawJson) << "'"
+                       << ")";
 
         mariaDB.exec(
             measurementSql.str(),
@@ -508,39 +497,42 @@ void Mqtt::onPublish(const iot::mqtt::packets::Publish& publish) {
                     [](my_ulonglong affectedRows) -> void {
                         VLOG(0) << "  query affected rows: " << affectedRows;
                     },
-                    [](const std::string& errorString, unsigned int errorNumber) -> void {
-                        VLOG(0) << "  query affected rows failed: " << errorString << " : " << errorNumber;
+                    [](const std::string &errorString, unsigned int errorNumber) -> void {
+                        VLOG(0) << "  query affected rows failed: " << errorString << " : "
+                                << errorNumber;
                     });
             },
-            [&connectionName = this->connectionName](const std::string& errorString, unsigned int errorNumber) -> void {
-                VLOG(0) << connectionName << " MariaDB: Measurement insert failed: " << errorString << " : " << errorNumber;
+            [&connectionName = this->connectionName](const std::string &errorString,
+                                                     unsigned int errorNumber) -> void {
+                VLOG(0) << connectionName << " MariaDB: Measurement insert failed: " << errorString
+                        << " : " << errorNumber;
             });
 
-    } catch (const nlohmann::json::parse_error& error) {
+    } catch (const nlohmann::json::parse_error &error) {
         VLOG(0) << "Message is not a valid JSON: " << error.what();
-    } catch (const nlohmann::json::exception& error) {
+    } catch (const nlohmann::json::exception &error) {
         VLOG(0) << "Error accessing JSON fields: " << error.what();
     }
 };
 
-    void Mqtt::onSuback(const iot::mqtt::packets::Suback& suback) {
-        VLOG(1) << "MQTT Suback";
+void Mqtt::onSuback(const iot::mqtt::packets::Suback &suback) {
+    VLOG(1) << "MQTT Suback";
 
-        for (auto returnCode : suback.getReturnCodes()) {
-            VLOG(0) << "  r: " << static_cast<int>(returnCode);
-        }
+    for (auto returnCode : suback.getReturnCodes()) {
+        VLOG(0) << "  r: " << static_cast<int>(returnCode);
     }
+}
 
-    void Mqtt::onPuback([[maybe_unused]] const iot::mqtt::packets::Puback& puback) {
-        if (subTopics.empty()) {
-            sendDisconnect();
-        }
+void Mqtt::onPuback([[maybe_unused]] const iot::mqtt::packets::Puback &puback) {
+    if (subTopics.empty()) {
+        sendDisconnect();
     }
+}
 
-    void Mqtt::onPubcomp([[maybe_unused]] const iot::mqtt::packets::Pubcomp& pubcomp) {
-        if (subTopics.empty()) {
-            sendDisconnect();
-        }
+void Mqtt::onPubcomp([[maybe_unused]] const iot::mqtt::packets::Pubcomp &pubcomp) {
+    if (subTopics.empty()) {
+        sendDisconnect();
     }
+}
 
 } // namespace mqtt::mqttcli::lib
