@@ -69,6 +69,7 @@
 #include <sys/ioctl.h>
 #include <tuple>
 #include <unistd.h>
+#include <utility>
 #include <utils/system/signal.h>
 #include <vector>
 
@@ -425,6 +426,49 @@ static std::string sqlNullableNestedDouble(const nlohmann::json &json,
     return "NULL";
 }
 
+void Mqtt::setMeasurementCallback(std::function<void(const nlohmann::json &)> callback) {
+    measurementCallback = std::move(callback);
+}
+
+void Mqtt::replaySavedMeasurements(std::function<void(const nlohmann::json &)> sendMeasurement) {
+    mariaDB.query(
+        "SELECT device_id, ts, lat, lon, temp_c, tds_ppm, turb_ntu, ph_level "
+        "FROM measurements "
+        "ORDER BY ts ASC",
+        [sendMeasurement](const MYSQL_ROW row) {
+            if (row != nullptr) {
+                nlohmann::json measurement;
+
+                measurement["device_id"] = row[0] ? row[0] : "";
+                measurement["ts"] = row[1] ? row[1] : "";
+
+                measurement["lat"] =
+                    row[2] ? nlohmann::json(std::atof(row[2])) : nlohmann::json(nullptr);
+                measurement["lon"] =
+                    row[3] ? nlohmann::json(std::atof(row[3])) : nlohmann::json(nullptr);
+                measurement["temp_c"] =
+                    row[4] ? nlohmann::json(std::atof(row[4])) : nlohmann::json(nullptr);
+                measurement["tds_ppm"] =
+                    row[5] ? nlohmann::json(std::atof(row[5])) : nlohmann::json(nullptr);
+                measurement["turb_ntu"] =
+                    row[6] ? nlohmann::json(std::atof(row[6])) : nlohmann::json(nullptr);
+                measurement["ph_level"] =
+                    row[7] ? nlohmann::json(std::atof(row[7])) : nlohmann::json(nullptr);
+
+                sendMeasurement(measurement);
+            }
+        },
+        [sendMeasurement](const std::string &errorString, unsigned int errorNumber) {
+            nlohmann::json error;
+            error["ok"] = false;
+            error["type"] = "db_error";
+            error["error"] = errorString;
+            error["code"] = errorNumber;
+
+            sendMeasurement(error);
+        });
+}
+
 void Mqtt::onPublish(const iot::mqtt::packets::Publish &publish) {
     std::string prefix = "MQTT Publish";
     std::string headLine = publish.getTopic() +
@@ -437,21 +481,46 @@ void Mqtt::onPublish(const iot::mqtt::packets::Publish &publish) {
     try {
         nlohmann::json messageAsJSON = nlohmann::json::parse(publish.getMessage());
 
-        VLOG(0) << "ApplicationId: "
-                << messageAsJSON["end_device_ids"]["application_ids"]["application_id"];
-        VLOG(0) << "Uplink message field\n" << messageAsJSON["uplink_message"].dump(4);
-        VLOG(0) << "Decoded payload field\n"
-                << messageAsJSON["uplink_message"]["decoded_payload"].dump(4);
-
         const auto &decodedPayload = messageAsJSON["uplink_message"]["decoded_payload"];
 
         const std::string deviceId =
             messageAsJSON["end_device_ids"]["device_id"].get<std::string>();
+
         const std::string receivedAt =
             toMariaDbTimestamp(messageAsJSON["received_at"].get<std::string>());
+
         const std::string rawJson = messageAsJSON.dump();
 
-        // Make sure the device exists because measurements.device_id has a foreign key.
+        const std::string lat = sqlNullableNestedDouble(
+            messageAsJSON, {"uplink_message", "locations", "frm-payload", "latitude"});
+
+        const std::string lon = sqlNullableNestedDouble(
+            messageAsJSON, {"uplink_message", "locations", "frm-payload", "longitude"});
+
+        nlohmann::json measurement;
+        measurement["device_id"] = deviceId;
+        measurement["ts"] = receivedAt;
+        measurement["lat"] =
+            lat == "NULL" ? nlohmann::json(nullptr) : nlohmann::json(std::stod(lat));
+        measurement["lon"] =
+            lon == "NULL" ? nlohmann::json(nullptr) : nlohmann::json(std::stod(lon));
+        measurement["temp_c"] =
+            decodedPayload.contains("temperature") && !decodedPayload["temperature"].is_null()
+                ? decodedPayload["temperature"]
+                : nlohmann::json(nullptr);
+        measurement["tds_ppm"] =
+            decodedPayload.contains("tds_ppm") && !decodedPayload["tds_ppm"].is_null()
+                ? decodedPayload["tds_ppm"]
+                : nlohmann::json(nullptr);
+        measurement["turb_ntu"] =
+            decodedPayload.contains("turbidity") && !decodedPayload["turbidity"].is_null()
+                ? decodedPayload["turbidity"]
+                : nlohmann::json(nullptr);
+        measurement["ph_level"] =
+            decodedPayload.contains("ph_level") && !decodedPayload["ph_level"].is_null()
+                ? decodedPayload["ph_level"]
+                : nlohmann::json(nullptr);
+
         std::stringstream deviceSql;
         deviceSql << "INSERT IGNORE INTO `devices` (`device_id`, `name`, `active`) VALUES ("
                   << "'" << sqlEscape(deviceId) << "', "
@@ -470,12 +539,6 @@ void Mqtt::onPublish(const iot::mqtt::packets::Publish &publish) {
                         << " : " << errorNumber;
             });
 
-        const std::string lat = sqlNullableNestedDouble(
-            messageAsJSON, {"uplink_message", "locations", "frm-payload", "latitude"});
-
-        const std::string lon = sqlNullableNestedDouble(
-            messageAsJSON, {"uplink_message", "locations", "frm-payload", "longitude"});
-
         std::stringstream measurementSql;
         measurementSql << "INSERT INTO `measurements` "
                        << "(`device_id`, `ts`, `lat`, `lon`, `temp_c`, `tds_ppm`, `turb_ntu`, "
@@ -491,8 +554,9 @@ void Mqtt::onPublish(const iot::mqtt::packets::Publish &publish) {
 
         mariaDB.exec(
             measurementSql.str(),
-            [&mariaDB = this->mariaDB, &connectionName = this->connectionName](void) -> void {
+            [this, measurement, &connectionName = this->connectionName](void) -> void {
                 VLOG(0) << connectionName << " MariaDB: Measurement inserted";
+
                 mariaDB.affectedRows(
                     [](my_ulonglong affectedRows) -> void {
                         VLOG(0) << "  query affected rows: " << affectedRows;
@@ -501,6 +565,10 @@ void Mqtt::onPublish(const iot::mqtt::packets::Publish &publish) {
                         VLOG(0) << "  query affected rows failed: " << errorString << " : "
                                 << errorNumber;
                     });
+
+                if (measurementCallback) {
+                    measurementCallback(measurement);
+                }
             },
             [&connectionName = this->connectionName](const std::string &errorString,
                                                      unsigned int errorNumber) -> void {
@@ -512,8 +580,10 @@ void Mqtt::onPublish(const iot::mqtt::packets::Publish &publish) {
         VLOG(0) << "Message is not a valid JSON: " << error.what();
     } catch (const nlohmann::json::exception &error) {
         VLOG(0) << "Error accessing JSON fields: " << error.what();
+    } catch (const std::exception &error) {
+        VLOG(0) << "Unexpected error while processing publish: " << error.what();
     }
-};
+}
 
 void Mqtt::onSuback(const iot::mqtt::packets::Suback &suback) {
     VLOG(1) << "MQTT Suback";

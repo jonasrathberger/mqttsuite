@@ -43,73 +43,66 @@
 #define APPS_MQTTBROKER_MQTT_SOCKETCONTEXT_H
 
 #include <database/mariadb/MariaDBClient.h>
+#include <express/legacy/in/WebApp.h>
+#include <functional>
 #include <iot/mqtt/client/Mqtt.h>
+#include <nlohmann/json.hpp>
 
 #ifndef DOXYGEN_SHOULD_SKIP_THIS
 
 #include <cstdint>
 #include <list>
+#include <memory>
 #include <string>
 
 #endif
 
 namespace mqtt::mqttcli::lib {
 
-    class Mqtt : public iot::mqtt::client::Mqtt {
-    public:
-        explicit Mqtt(const std::string& connectionName,
-                      const std::string& clientId,
-                      uint8_t qoSDefault,
-                      uint16_t keepAlive,
-                      bool cleanSession,
-                      const std::string& willTopic,
-                      const std::string& willMessage,
-                      uint8_t willQoS,
-                      bool willRetain,
-                      const std::string& username,
-                      const std::string& password,
-                      const std::list<std::string>& subTopics,
-                      const std::string& pubTopic,
-                      const std::string& pubMessage,
-                      bool pubRetain,
-                      const std::string& database,
-                      const std::string& usernameDb,
-                      const std::string& passwordDb,
-                      const std::string& host,
-                      uint16_t port,
-                      const std::string& socket,
-                      uint32_t flags,
-                      const std::string& sessionStoreFileName = "");
+class Mqtt : public iot::mqtt::client::Mqtt {
+  public:
+    explicit Mqtt(const std::string &connectionName, const std::string &clientId,
+                  uint8_t qoSDefault, uint16_t keepAlive, bool cleanSession,
+                  const std::string &willTopic, const std::string &willMessage, uint8_t willQoS,
+                  bool willRetain, const std::string &username, const std::string &password,
+                  const std::list<std::string> &subTopics, const std::string &pubTopic,
+                  const std::string &pubMessage, bool pubRetain, const std::string &database,
+                  const std::string &usernameDb, const std::string &passwordDb,
+                  const std::string &host, uint16_t port, const std::string &socket, uint32_t flags,
+                  const std::string &sessionStoreFileName = "");
+    void setMeasurementCallback(std::function<void(const nlohmann::json &)> callback);
+    void replaySavedMeasurements(std::function<void(const nlohmann::json &)> sendMeasurement);
 
-    private:
-        using Super = iot::mqtt::client::Mqtt;
+  private:
+    using Super = iot::mqtt::client::Mqtt;
 
-        void onConnected() final;
-        [[nodiscard]] bool onSignal(int signum) final;
+    void onConnected() final;
+    [[nodiscard]] bool onSignal(int signum) final;
 
-        void onConnack(const iot::mqtt::packets::Connack& connack) final;
-        void onPublish(const iot::mqtt::packets::Publish& publish) final;
-        void onSuback(const iot::mqtt::packets::Suback& suback) final;
-        void onPuback(const iot::mqtt::packets::Puback& puback) final;
-        void onPubcomp(const iot::mqtt::packets::Pubcomp& pubcomp) final;
+    void onConnack(const iot::mqtt::packets::Connack &connack) final;
+    void onPublish(const iot::mqtt::packets::Publish &publish) final;
+    void onSuback(const iot::mqtt::packets::Suback &suback) final;
+    void onPuback(const iot::mqtt::packets::Puback &puback) final;
+    void onPubcomp(const iot::mqtt::packets::Pubcomp &pubcomp) final;
 
-        database::mariadb::MariaDBClient mariaDB;
+    database::mariadb::MariaDBClient mariaDB;
 
-        const uint8_t qoSDefault;
-        const bool cleanSession;
+    const uint8_t qoSDefault;
+    const bool cleanSession;
 
-        const std::string willTopic;
-        const std::string willMessage;
-        const uint8_t willQoS;
-        const bool willRetain;
-        const std::string username;
-        const std::string password;
+    const std::string willTopic;
+    const std::string willMessage;
+    const uint8_t willQoS;
+    const bool willRetain;
+    const std::string username;
+    const std::string password;
 
-        const std::list<std::string> subTopics;
-        const std::string pubTopic;
-        const std::string pubMessage;
-        const bool pubRetain;
-    };
+    const std::list<std::string> subTopics;
+    const std::string pubTopic;
+    const std::string pubMessage;
+    const bool pubRetain;
+    std::function<void(const nlohmann::json &)> measurementCallback;
+};
 
 } // namespace mqtt::mqttcli::lib
 

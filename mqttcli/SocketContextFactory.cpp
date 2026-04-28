@@ -48,6 +48,8 @@
 #include <iot/mqtt/SocketContext.h>
 #include <net/config/ConfigInstance.h>
 
+#include "SseBroadcaster.h"
+
 #ifndef DOXYGEN_SHOULD_SKIP_THIS
 
 #include <string>
@@ -56,37 +58,36 @@
 
 namespace mqtt::mqttcli {
 
-    core::socket::stream::SocketContext* SocketContextFactory::create(core::socket::stream::SocketConnection* socketConnection) {
-        const net::config::ConfigInstance* configInstance = socketConnection->getConfigInstance();
+core::socket::stream::SocketContext *
+SocketContextFactory::create(core::socket::stream::SocketConnection *socketConnection) {
+    const net::config::ConfigInstance *configInstance = socketConnection->getConfigInstance();
 
-        const lib::ConfigSession* configSession = configInstance->getSubCommand<lib::ConfigSession>();
-        const lib::ConfigSubscribe* configSubscribe = configInstance->getSubCommand<lib::ConfigSubscribe>();
-        const lib::ConfigPublish* configPublish = configInstance->getSubCommand<lib::ConfigPublish>();
-        const lib::ConfigDatabase* configDatabase = configInstance->getSubCommand<lib::ConfigDatabase>();
+    const lib::ConfigSession *configSession = configInstance->getSubCommand<lib::ConfigSession>();
+    const lib::ConfigSubscribe *configSubscribe =
+        configInstance->getSubCommand<lib::ConfigSubscribe>();
+    const lib::ConfigPublish *configPublish = configInstance->getSubCommand<lib::ConfigPublish>();
+    const lib::ConfigDatabase *configDatabase =
+        configInstance->getSubCommand<lib::ConfigDatabase>();
 
-        return new iot::mqtt::SocketContext(socketConnection,
-                                            new mqtt::mqttcli::lib::Mqtt(socketConnection->getConnectionName(),
-                                                                         configSession->getClientId(),
-                                                                         configSession->getQoS(),
-                                                                         configSession->getKeepAlive(),
-                                                                         !configSession->getRetainSession(),
-                                                                         configSession->getWillTopic(),
-                                                                         configSession->getWillMessage(),
-                                                                         configSession->getWillQoS(),
-                                                                         configSession->getWillRetain(),
-                                                                         configSession->getUsername(),
-                                                                         configSession->getPassword(),
-                                                                         configSubscribe->getTopic(),
-                                                                         configPublish->getTopic(),
-                                                                         configPublish->getMessage(),
-                                                                         configPublish->getRetain(),
-                                                                         configDatabase->getDatabase(),
-                                                                         configDatabase->getUsername(),
-                                                                         configDatabase->getPassword(),
-                                                                         configDatabase->getHost(),
-                                                                         configDatabase->getPort(),
-                                                                         configDatabase->getSocket(),
-                                                                         configDatabase->getFlags()));
-    }
+    auto *mqtt = new mqtt::mqttcli::lib::Mqtt(
+        socketConnection->getConnectionName(), configSession->getClientId(),
+        configSession->getQoS(), configSession->getKeepAlive(), !configSession->getRetainSession(),
+        configSession->getWillTopic(), configSession->getWillMessage(), configSession->getWillQoS(),
+        configSession->getWillRetain(), configSession->getUsername(), configSession->getPassword(),
+        configSubscribe->getTopic(), configPublish->getTopic(), configPublish->getMessage(),
+        configPublish->getRetain(), configDatabase->getDatabase(), configDatabase->getUsername(),
+        configDatabase->getPassword(), configDatabase->getHost(), configDatabase->getPort(),
+        configDatabase->getSocket(), configDatabase->getFlags());
+
+    mqtt->setMeasurementCallback(
+        [](const nlohmann::json &measurement) { broadcastSse(measurement); });
+
+    setSavedMeasurementsReplayCallback([mqtt](const std::shared_ptr<express::Response> &res) {
+        mqtt->replaySavedMeasurements(
+            [res](const nlohmann::json &measurement) { sendSseToClient(res, measurement); });
+    });
+
+    return new iot::mqtt::SocketContext(socketConnection, mqtt);
+}
 
 } // namespace mqtt::mqttcli

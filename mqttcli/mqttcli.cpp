@@ -40,8 +40,11 @@
  */
 
 #include "SocketContextFactory.h"
+#include "SseBroadcaster.h"
 #include "config.h"
 #include "lib/ConfigSections.h"
+#include <database/mariadb/MariaDBClient.h>
+#include <mysql.h>
 
 #ifdef LINK_SUBPROTOCOL_STATIC
 
@@ -58,7 +61,10 @@
 #endif
 
 #include <core/SNodeC.h>
+#include <express/legacy/in/WebApp.h>
+#include <express/middleware/StaticMiddleware.h>
 #include <net/config/ConfigInstance.h>
+#include <nlohmann/json.hpp>
 //
 #include <net/in/stream/legacy/SocketClient.h>
 #include <net/in/stream/tls/SocketClient.h>
@@ -79,47 +85,51 @@
 
 #include <log/Logger.h>
 //
+#include <cstdlib>
 #include <list>
+#include <memory>
+#include <mutex>
+#include <vector>
 
 #endif
 
-static void
-reportState(const std::string& instanceName, const core::socket::SocketAddress& socketAddress, const core::socket::State& state) {
+static void reportState(const std::string &instanceName,
+                        const core::socket::SocketAddress &socketAddress,
+                        const core::socket::State &state) {
     switch (state) {
-        case core::socket::State::OK:
-            VLOG(1) << instanceName << ": connected to '" << socketAddress.toString() << "'";
-            break;
-        case core::socket::State::DISABLED:
-            VLOG(1) << instanceName << ": disabled";
-            break;
-        case core::socket::State::ERROR:
-            VLOG(1) << instanceName << ": " << socketAddress.toString() << ": " << state.what();
-            break;
-        case core::socket::State::FATAL:
-            VLOG(1) << instanceName << ": " << socketAddress.toString() << ": " << state.what();
-            break;
+    case core::socket::State::OK:
+        VLOG(1) << instanceName << ": connected to '" << socketAddress.toString() << "'";
+        break;
+    case core::socket::State::DISABLED:
+        VLOG(1) << instanceName << ": disabled";
+        break;
+    case core::socket::State::ERROR:
+        VLOG(1) << instanceName << ": " << socketAddress.toString() << ": " << state.what();
+        break;
+    case core::socket::State::FATAL:
+        VLOG(1) << instanceName << ": " << socketAddress.toString() << ": " << state.what();
+        break;
     }
 }
 
-static void logResponse(const std::shared_ptr<web::http::client::Request>& req, const std::shared_ptr<web::http::client::Response>& res) {
-    VLOG(1) << req->getConnectionName() << " HTTP response for: " << req->method << " " << req->url << " HTTP/" << req->httpMajor << "."
-            << req->httpMinor << "\n"
-            << httputils::toString(req->method,
-                                   req->url,
-                                   "HTTP/" + std::to_string(req->httpMajor) + "." + std::to_string(req->httpMinor),
-                                   req->getQueries(),
-                                   req->getHeaders(),
-                                   req->getTrailer(),
-                                   req->getCookies(),
-                                   {})
+static void logResponse(const std::shared_ptr<web::http::client::Request> &req,
+                        const std::shared_ptr<web::http::client::Response> &res) {
+    VLOG(1) << req->getConnectionName() << " HTTP response for: " << req->method << " " << req->url
+            << " HTTP/" << req->httpMajor << "." << req->httpMinor << "\n"
+            << httputils::toString(
+                   req->method, req->url,
+                   "HTTP/" + std::to_string(req->httpMajor) + "." + std::to_string(req->httpMinor),
+                   req->getQueries(), req->getHeaders(), req->getTrailer(), req->getCookies(), {})
             << "\n"
-            << httputils::toString(res->httpVersion, res->statusCode, res->reason, res->headers, res->cookies, res->body);
+            << httputils::toString(res->httpVersion, res->statusCode, res->reason, res->headers,
+                                   res->cookies, res->body);
 }
 
 template <template <typename SocketContextFactoryT, typename... ArgsT> typename SocketClient>
-static SocketClient<mqtt::mqttcli::SocketContextFactory>
-startClient(const std::string& instanceName,
-            const std::function<void(typename SocketClient<mqtt::mqttcli::SocketContextFactory>::Config*)>& configurator) {
+static SocketClient<mqtt::mqttcli::SocketContextFactory> startClient(
+    const std::string &instanceName,
+    const std::function<void(typename SocketClient<mqtt::mqttcli::SocketContextFactory>::Config *)>
+        &configurator) {
     using Client = SocketClient<mqtt::mqttcli::SocketContextFactory>;
     using SocketAddress = typename Client::SocketAddress;
 
@@ -130,21 +140,25 @@ startClient(const std::string& instanceName,
     socketClient.getConfig()->setReconnect();
     socketClient.getConfig()->setDisabled();
 
-    socketClient.connect([instanceName](const SocketAddress& socketAddress, const core::socket::State& state) {
-        reportState(instanceName, socketAddress, state);
-    });
+    socketClient.connect(
+        [instanceName](const SocketAddress &socketAddress, const core::socket::State &state) {
+            reportState(instanceName, socketAddress, state);
+        });
 
     return socketClient;
 }
 
 template <typename HttpClient>
-static HttpClient startClient(const std::string& name, const std::function<void(typename HttpClient::Config*)>& configurator) {
+static HttpClient
+startClient(const std::string &name,
+            const std::function<void(typename HttpClient::Config *)> &configurator) {
     using SocketAddress = typename HttpClient::SocketAddress;
 
     const HttpClient httpClient(
         name,
-        [](const std::shared_ptr<web::http::client::MasterRequest>& req) {
-            const std::string connectionName = req->getSocketContext()->getSocketConnection()->getConnectionName();
+        [](const std::shared_ptr<web::http::client::MasterRequest> &req) {
+            const std::string connectionName =
+                req->getSocketContext()->getSocketConnection()->getConnectionName();
             const std::string target = req->getSocketContext()
                                            ->getSocketConnection()
                                            ->getConfigInstance()
@@ -155,35 +169,33 @@ static HttpClient startClient(const std::string& name, const std::function<void(
             req->set("Sec-WebSocket-Protocol", "mqtt");
 
             req->upgrade(
-                target,
-                "websocket",
+                target, "websocket",
                 [connectionName](bool success) {
                     VLOG(1) << connectionName << ": HTTP Upgrade (http -> websocket||"
                             << "mqtt" << ") start " << (success ? "success" : "failed");
                 },
-                [connectionName](const std::shared_ptr<web::http::client::Request>& req,
-                                 const std::shared_ptr<web::http::client::Response>& res,
+                [connectionName](const std::shared_ptr<web::http::client::Request> &req,
+                                 const std::shared_ptr<web::http::client::Response> &res,
                                  bool success) {
                     logResponse(req, res);
 
-                    VLOG(1) << connectionName << ": HTTP Upgrade " << (success ? "success" : "failed");
+                    VLOG(1) << connectionName << ": HTTP Upgrade "
+                            << (success ? "success" : "failed");
                 },
-                [connectionName](const std::shared_ptr<web::http::client::Request>& req, const std::string& message) {
+                [connectionName](const std::shared_ptr<web::http::client::Request> &req,
+                                 const std::string &message) {
                     VLOG(1) << connectionName << ": Response parse error: " << message;
-                    VLOG(1) << "  Request was: " << req->method << " " << req->url << " HTTP/" << req->httpMajor << "." << req->httpMinor
-                            << "\n"
-                            << httputils::toString(req->method,
-                                                   req->url,
-                                                   "HTTP/" + std::to_string(req->httpMajor) + "." + std::to_string(req->httpMinor),
-                                                   req->getQueries(),
-                                                   req->getHeaders(),
-                                                   req->getTrailer(),
-                                                   req->getCookies(),
-                                                   {})
+                    VLOG(1) << "  Request was: " << req->method << " " << req->url << " HTTP/"
+                            << req->httpMajor << "." << req->httpMinor << "\n"
+                            << httputils::toString(req->method, req->url,
+                                                   "HTTP/" + std::to_string(req->httpMajor) + "." +
+                                                       std::to_string(req->httpMinor),
+                                                   req->getQueries(), req->getHeaders(),
+                                                   req->getTrailer(), req->getCookies(), {})
                             << "\n";
                 });
         },
-        []([[maybe_unused]] const std::shared_ptr<web::http::client::Request>& req) {
+        []([[maybe_unused]] const std::shared_ptr<web::http::client::Request> &req) {
             VLOG(1) << "Session ended";
         });
 
@@ -194,14 +206,15 @@ static HttpClient startClient(const std::string& name, const std::function<void(
     httpClient.getConfig()->setReconnect();
     httpClient.getConfig()->setDisabled();
 
-    httpClient.connect([name](const SocketAddress& socketAddress, const core::socket::State& state) {
-        reportState(name, socketAddress, state);
-    });
+    httpClient.connect(
+        [name](const SocketAddress &socketAddress, const core::socket::State &state) {
+            reportState(name, socketAddress, state);
+        });
 
     return httpClient;
 }
 
-static void createConfig(net::config::ConfigInstance* config) {
+static void createConfig(net::config::ConfigInstance *config) {
     config->newSubCommand<mqtt::mqttcli::lib::ConfigSession>();
     config->newSubCommand<mqtt::mqttcli::lib::ConfigSubscribe>();
     config->newSubCommand<mqtt::mqttcli::lib::ConfigPublish>();
@@ -210,43 +223,162 @@ static void createConfig(net::config::ConfigInstance* config) {
     config->setRequireCallback([config]() {
         if (!config->getDisabled() && config->getShowConfigTriggerApp() == nullptr &&
             config->getParent()->getOption("--write-config")->count() == 0) {
-            const mqtt::mqttcli::lib::ConfigPublish* pubApp = config->getSubCommand<mqtt::mqttcli::lib::ConfigPublish>();
-            const mqtt::mqttcli::lib::ConfigSubscribe* subApp = config->getSubCommand<mqtt::mqttcli::lib::ConfigSubscribe>();
+            const mqtt::mqttcli::lib::ConfigPublish *pubApp =
+                config->getSubCommand<mqtt::mqttcli::lib::ConfigPublish>();
+            const mqtt::mqttcli::lib::ConfigSubscribe *subApp =
+                config->getSubCommand<mqtt::mqttcli::lib::ConfigSubscribe>();
 
             if (pubApp->getTopic().empty() && subApp->getTopic().empty()) {
-                throw CLI::RequiresError(config->getParent()->getName() + ":" + config->getInstanceName() +
+                throw CLI::RequiresError(config->getParent()->getName() + ":" +
+                                             config->getInstanceName() +
                                              " requires at least one of {sub | pub}",
                                          CLI::ExitCodes::RequiresError);
             }
 
             if (!pubApp->getTopic().empty()) {
-                VLOG(0) << "[" << Color::Code::FG_LIGHT_GREEN << "Success" << Color::Code::FG_DEFAULT << "] " << "Bootstrap of "
+                VLOG(0) << "[" << Color::Code::FG_LIGHT_GREEN << "Success"
+                        << Color::Code::FG_DEFAULT << "] " << "Bootstrap of "
                         << config->getInstanceName() << ":pub";
             }
 
             if (!subApp->getTopic().empty()) {
-                VLOG(0) << "[" << Color::Code::FG_LIGHT_GREEN << "Success" << Color::Code::FG_DEFAULT << "] " << "Bootstrap of "
+                VLOG(0) << "[" << Color::Code::FG_LIGHT_GREEN << "Success"
+                        << Color::Code::FG_DEFAULT << "] " << "Bootstrap of "
                         << config->getInstanceName() << ":sub";
             }
         }
     });
 }
 
-static void createWSConfig(net::config::ConfigInstance* config) {
+static void createWSConfig(net::config::ConfigInstance *config) {
     createConfig(config);
 
     config->getSubCommand<web::http::client::ConfigHTTP>()
-        ->addOption("--target", "Websocket endpoint", "string", "/ws", CLI::TypeValidator<std::string>())
+        ->addOption("--target", "Websocket endpoint", "string", "/ws",
+                    CLI::TypeValidator<std::string>())
         ->configurable();
 }
 
-int main(int argc, char* argv[]) {
+using WebApp = express::legacy::in::WebApp;
+
+static std::unique_ptr<database::mariadb::MariaDBClient> webMariaDB;
+
+int main(int argc, char *argv[]) {
     core::SNodeC::init(argc, argv);
+
+    webMariaDB = std::make_unique<database::mariadb::MariaDBClient>(
+        database::mariadb::MariaDBConnectionDetails{
+            .connectionName = "web-db",
+            .hostname = "127.0.0.1",
+            .username = "root",
+            .password = "m00st3rm4nn",
+            .database = "max",
+            .port = 3306,
+            .socket = "",
+            .flags = 0,
+        },
+        [](const database::mariadb::MariaDBState &state) {
+            if (state.connected) {
+                VLOG(0) << "web-db MariaDB: Connected";
+            } else if (state.error != 0) {
+                VLOG(0) << "web-db MariaDB: " << state.errorMessage << " [" << state.error << "]";
+            } else {
+                VLOG(0) << "web-db MariaDB: Lost connection";
+            }
+        });
+
+    WebApp webApp;
+
+    webApp.get("/api/measurements/stream", [] APPLICATION(req, res) {
+        if (web::http::ciContains(req->get("Accept"), "text/event-stream")) {
+            res->set({{"Content-Type", "text/event-stream"},
+                      {"Cache-Control", "no-cache"},
+                      {"Connection", "keep-alive"},
+                      {"Access-Control-Allow-Origin", "*"}});
+
+            res->sendHeader();
+
+            addSseClient(res);
+
+            nlohmann::json connected;
+            connected["ok"] = true;
+            connected["type"] = "connected";
+            sendSseToClient(res, connected);
+            replaySavedMeasurementsToClient(res);
+
+            if (webMariaDB) {
+                webMariaDB->query(
+                    "SELECT device_id, ts, lat, lon, temp_c, tds_ppm, turb_ntu, ph_level "
+                    "FROM measurements "
+                    "ORDER BY ts ASC",
+                    [res](const MYSQL_ROW row) {
+                        if (row != nullptr) {
+                            nlohmann::json measurement;
+
+                            measurement["device_id"] = row[0] ? row[0] : "";
+                            measurement["ts"] = row[1] ? row[1] : "";
+
+                            if (row[2]) {
+                                measurement["lat"] = std::atof(row[2]);
+                            } else {
+                                measurement["lat"] = nullptr;
+                            }
+
+                            if (row[3]) {
+                                measurement["lon"] = std::atof(row[3]);
+                            } else {
+                                measurement["lon"] = nullptr;
+                            }
+
+                            if (row[4]) {
+                                measurement["temp_c"] = std::atof(row[4]);
+                            } else {
+                                measurement["temp_c"] = nullptr;
+                            }
+
+                            if (row[5]) {
+                                measurement["tds_ppm"] = std::atof(row[5]);
+                            } else {
+                                measurement["tds_ppm"] = nullptr;
+                            }
+
+                            if (row[6]) {
+                                measurement["turb_ntu"] = std::atof(row[6]);
+                            } else {
+                                measurement["turb_ntu"] = nullptr;
+                            }
+
+                            if (row[7]) {
+                                measurement["ph_level"] = std::atof(row[7]);
+                            } else {
+                                measurement["ph_level"] = nullptr;
+                            }
+
+                            sendSseToClient(res, measurement);
+                        }
+                    },
+                    [res](const std::string &errorString, unsigned int errorNumber) {
+                        nlohmann::json error;
+                        error["ok"] = false;
+                        error["type"] = "db_error";
+                        error["error"] = errorString;
+                        error["code"] = errorNumber;
+
+                        sendSseToClient(res, error);
+                    });
+            }
+        } else {
+            res->status(400).send("Expected Accept: text/event-stream\n");
+        }
+    });
+
+    webApp.use(express::middleware::StaticMiddleware("/home/max/src/PervasiveComputing/frontend"));
+
+    webApp.listen(8090, [](const WebApp::SocketAddress &, const core::socket::State &) {});
 
 #if defined(CONFIG_MQTTSUITE_CLI_TCP_IPV4)
     startClient<net::in::stream::legacy::SocketClient>( //
-        "in-mqtt",
-        [](net::in::stream::legacy::config::ConfigSocketClient* config) {
+        "in-mqtt", [](net::in::stream::legacy::config::ConfigSocketClient *config) {
             config->Remote::setPort(1883);
             config->setDisableNagleAlgorithm();
 
@@ -256,8 +388,7 @@ int main(int argc, char* argv[]) {
 
 #if defined(CONFIG_MQTTSUITE_CLI_TLS_IPV4)
     startClient<net::in::stream::tls::SocketClient>( //
-        "in-mqtts",
-        [](net::in::stream::tls::config::ConfigSocketClient* config) {
+        "in-mqtts", [](net::in::stream::tls::config::ConfigSocketClient *config) {
             config->Remote::setPort(1883);
             config->setDisableNagleAlgorithm();
 
@@ -267,8 +398,7 @@ int main(int argc, char* argv[]) {
 
 #if defined(CONFIG_MQTTSUITE_CLI_TCP_IPV6)
     startClient<net::in6::stream::legacy::SocketClient>( //
-        "in6-mqtt",
-        [](net::in6::stream::legacy::config::ConfigSocketClient* config) {
+        "in6-mqtt", [](net::in6::stream::legacy::config::ConfigSocketClient *config) {
             config->Remote::setPort(1883);
             config->setDisableNagleAlgorithm();
 
@@ -278,8 +408,7 @@ int main(int argc, char* argv[]) {
 
 #if defined(CONFIG_MQTTSUITE_CLI_TLS_IPV6)
     startClient<net::in6::stream::tls::SocketClient>( //
-        "in6-mqtts",
-        [](net::in6::stream::tls::config::ConfigSocketClient* config) {
+        "in6-mqtts", [](net::in6::stream::tls::config::ConfigSocketClient *config) {
             config->Remote::setPort(1883);
             config->setDisableNagleAlgorithm();
 
@@ -289,24 +418,21 @@ int main(int argc, char* argv[]) {
 
 #if defined(CONFIG_MQTTSUITE_CLI_UNIX)
     startClient<net::un::stream::legacy::SocketClient>( //
-        "un-mqtt",
-        [](net::un::stream::legacy::config::ConfigSocketClient* config) {
+        "un-mqtt", [](net::un::stream::legacy::config::ConfigSocketClient *config) {
             createConfig(config); // cppcheck-suppress throwInEntryPoint
         });
 #endif
 
 #if defined(CONFIG_MQTTSUITE_CLI_UNIX_TLS)
     startClient<net::un::stream::tls::SocketClient>( //
-        "un-mqtts",
-        [](net::un::stream::tls::config::ConfigSocketClient* config) {
+        "un-mqtts", [](net::un::stream::tls::config::ConfigSocketClient *config) {
             createConfig(config); // cppcheck-suppress throwInEntryPoint
         });
 #endif
 
 #if defined(CONFIG_MQTTSUITE_CLI_TCP_IPV4) && defined(CONFIG_MQTTSUITE_CLI_WS)
     startClient<web::http::legacy::in::Client>( //
-        "in-wsmqtt",
-        [](net::in::stream::legacy::config::ConfigSocketClient* config) {
+        "in-wsmqtt", [](net::in::stream::legacy::config::ConfigSocketClient *config) {
             config->Remote::setPort(8080);
             config->setDisableNagleAlgorithm();
 
@@ -316,8 +442,7 @@ int main(int argc, char* argv[]) {
 
 #if defined(CONFIG_MQTTSUITE_CLI_TLS_IPV4) && defined(CONFIG_MQTTSUITE_CLI_WSS)
     startClient<web::http::tls::in::Client>( //
-        "in-wsmqtts",
-        [](net::in::stream::tls::config::ConfigSocketClient* config) {
+        "in-wsmqtts", [](net::in::stream::tls::config::ConfigSocketClient *config) {
             config->Remote::setPort(8088);
             config->setDisableNagleAlgorithm();
 
@@ -327,8 +452,7 @@ int main(int argc, char* argv[]) {
 
 #if defined(CONFIG_MQTTSUITE_CLI_TCP_IPV6) && defined(CONFIG_MQTTSUITE_CLI_WS)
     startClient<web::http::legacy::in6::Client>( //
-        "in6-wsmqtt",
-        [](net::in6::stream::legacy::config::ConfigSocketClient* config) {
+        "in6-wsmqtt", [](net::in6::stream::legacy::config::ConfigSocketClient *config) {
             config->Remote::setPort(8080);
             config->setDisableNagleAlgorithm();
 
@@ -338,8 +462,7 @@ int main(int argc, char* argv[]) {
 
 #if defined(CONFIG_MQTTSUITE_CLI_TLS_IPV6) && defined(CONFIG_MQTTSUITE_CLI_WSS)
     startClient<web::http::tls::in6::Client>( //
-        "in6-wsmqtts",
-        [](net::in6::stream::tls::config::ConfigSocketClient* config) {
+        "in6-wsmqtts", [](net::in6::stream::tls::config::ConfigSocketClient *config) {
             config->Remote::setPort(8088);
             config->setDisableNagleAlgorithm();
 
@@ -349,8 +472,7 @@ int main(int argc, char* argv[]) {
 
 #if defined(CONFIG_MQTTSUITE_CLI_UNIX) && defined(CONFIG_MQTTSUITE_CLI_WS)
     startClient<web::http::legacy::un::Client>( //
-        "un-wsmqtt",
-        [](net::un::stream::legacy::config::ConfigSocketClient* config) {
+        "un-wsmqtt", [](net::un::stream::legacy::config::ConfigSocketClient *config) {
             createWSConfig(config);
         });
 #endif
@@ -358,9 +480,7 @@ int main(int argc, char* argv[]) {
 #if defined(CONFIG_MQTTSUITE_CLI_UNIX_TLS) && defined(CONFIG_MQTTSUITE_CLI_WSS)
     startClient<web::http::tls::un::Client>( //
         "un-wsmqtts",
-        [](net::un::stream::tls::config::ConfigSocketClient* config) {
-            createWSConfig(config);
-        });
+        [](net::un::stream::tls::config::ConfigSocketClient *config) { createWSConfig(config); });
 #endif
 
     return core::SNodeC::start();
