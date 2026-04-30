@@ -82,7 +82,7 @@ namespace mqtt::mqttbroker::lib {
             "connectFlags": 194,
             "username": "sensor_user",
             "usernameFlag": true,
-            "password": "secret123",
+            "password": "<redacted>",
             "passwordFlag": true,
             "keepAlive": 60,
             "protocolLevel": 4,

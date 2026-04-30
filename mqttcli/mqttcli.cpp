@@ -340,7 +340,7 @@ int main(int argc, char *argv[]) {
                 .connectionName = "web-db",
                 .hostname = getEnvOr("MQTTCLI_WEB_DB_HOST", "127.0.0.1"),
                 .username = getEnvOr("MQTTCLI_WEB_DB_USER", "root"),
-                .password = getEnvOr("MQTTCLI_WEB_DB_PASSWORD", "m00st3rm4nn"),
+                .password = getEnvOr("MQTTCLI_WEB_DB_PASSWORD", ""),
                 .database = getEnvOr("MQTTCLI_WEB_DB_NAME", "max"),
                 .port = getEnvPort("MQTTCLI_WEB_DB_PORT", 3306),
                 .socket = getEnvOr("MQTTCLI_WEB_DB_SOCKET", ""),

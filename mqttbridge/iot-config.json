@@ -20,11 +20,11 @@
           "prefix": "ttn/",
           "mqtt": {
             "client_id": "client",
-            "username": "test-application-voc@ttn",
-            "password": "NNSXS.SOX5JC3PDMP6Q6K6HVWQCXLNQ2JULTKWO3X6KDI.XLHSEVV2RZTL7YWLOP3F6TOXUOGAZA33UPIKSDZ6SRJ2YIM3OXBA"
+            "username": "your-application@ttn",
+            "password": "CHANGE_ME"
           },
           "topics": [
-            { "topic": "v3/test-application-voc@ttn/devices/+/#", "qos": 0 }
+            { "topic": "v3/your-application@ttn/devices/+/#", "qos": 0 }
           ]
         },
         {

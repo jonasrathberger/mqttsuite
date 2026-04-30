@@ -269,7 +269,7 @@ Mqtt::Mqtt(const std::string &connectionName, const std::string &clientId, uint8
     VLOG(1) << "  Will QoS: " << static_cast<uint16_t>(willQoS);
     VLOG(1) << "  Will Retain " << willRetain;
     VLOG(1) << "  Username: " << username;
-    VLOG(1) << "  Password: " << password;
+    VLOG(1) << "  Password: " << (password.empty() ? "" : "<redacted>");
 }
 
 void Mqtt::onConnected() {

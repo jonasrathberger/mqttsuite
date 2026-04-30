@@ -286,7 +286,8 @@ static void startBridges() {
                     VLOG(1) << "    Broker address: " << broker.getAddress();
                     VLOG(1) << "    Broker prefix: " << broker.getPrefix();
                     VLOG(1) << "    Broker username: " << broker.getUsername();
-                    VLOG(1) << "    Broker password: " << broker.getPassword();
+                    VLOG(1) << "    Broker password: "
+                            << (broker.getPassword().empty() ? "" : "<redacted>");
                     VLOG(1) << "    Broker client-id: " << broker.getClientId();
                     VLOG(1) << "    Broker clean session: " << broker.getCleanSession();
                     VLOG(1) << "    Broker will-topic: " << broker.getWillTopic();
