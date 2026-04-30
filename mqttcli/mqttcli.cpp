@@ -85,10 +85,14 @@
 
 #include <log/Logger.h>
 //
+#include <cstdint>
 #include <cstdlib>
+#include <exception>
 #include <list>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 #endif
@@ -262,119 +266,193 @@ static void createWSConfig(net::config::ConfigInstance *config) {
 using WebApp = express::legacy::in::WebApp;
 
 static std::unique_ptr<database::mariadb::MariaDBClient> webMariaDB;
+static std::unique_ptr<WebApp> dashboardWebApp;
+
+static std::string getEnvOr(const char *name, const std::string &fallback) {
+    const char *value = std::getenv(name);
+
+    if (value == nullptr || *value == '\0') {
+        return fallback;
+    }
+
+    return value;
+}
+
+static bool getEnvBool(const char *name, bool fallback) {
+    const std::string value = getEnvOr(name, fallback ? "true" : "false");
+
+    return value == "1" || value == "true" || value == "TRUE" || value == "yes" ||
+           value == "YES" || value == "on" || value == "ON";
+}
+
+static uint16_t getEnvPort(const char *name, uint16_t fallback) {
+    const std::string value = getEnvOr(name, "");
+
+    if (value.empty()) {
+        return fallback;
+    }
+
+    try {
+        const unsigned long port = std::stoul(value);
+
+        if (port > 65535) {
+            throw std::out_of_range("port must be between 0 and 65535");
+        }
+
+        return static_cast<uint16_t>(port);
+    } catch (const std::exception &e) {
+        VLOG(0) << name << "='" << value << "' is invalid: " << e.what()
+                << ". Falling back to " << fallback;
+
+        return fallback;
+    }
+}
+
+static void reportListenState(const std::string &instanceName,
+                              const core::socket::SocketAddress &socketAddress,
+                              const core::socket::State &state) {
+    switch (state) {
+    case core::socket::State::OK:
+        VLOG(0) << instanceName << ": listening on '" << socketAddress.toString() << "'";
+        break;
+    case core::socket::State::DISABLED:
+        VLOG(0) << instanceName << ": disabled";
+        break;
+    case core::socket::State::ERROR:
+        VLOG(0) << instanceName << ": " << socketAddress.toString() << ": " << state.what();
+        break;
+    case core::socket::State::FATAL:
+        VLOG(0) << instanceName << ": " << socketAddress.toString() << ": " << state.what();
+        break;
+    }
+}
 
 int main(int argc, char *argv[]) {
     core::SNodeC::init(argc, argv);
 
-    webMariaDB = std::make_unique<database::mariadb::MariaDBClient>(
-        database::mariadb::MariaDBConnectionDetails{
-            .connectionName = "web-db",
-            .hostname = "127.0.0.1",
-            .username = "root",
-            .password = "m00st3rm4nn",
-            .database = "max",
-            .port = 3306,
-            .socket = "",
-            .flags = 0,
-        },
-        [](const database::mariadb::MariaDBState &state) {
-            if (state.connected) {
-                VLOG(0) << "web-db MariaDB: Connected";
-            } else if (state.error != 0) {
-                VLOG(0) << "web-db MariaDB: " << state.errorMessage << " [" << state.error << "]";
+    if (!getEnvBool("MQTTCLI_DASHBOARD_DISABLED", false)) {
+        const uint16_t dashboardPort = getEnvPort("MQTTCLI_DASHBOARD_PORT", 8090);
+        const std::string frontendRoot =
+            getEnvOr("MQTTCLI_FRONTEND_ROOT", "/home/max/src/PervasiveComputing/frontend");
+
+        webMariaDB = std::make_unique<database::mariadb::MariaDBClient>(
+            database::mariadb::MariaDBConnectionDetails{
+                .connectionName = "web-db",
+                .hostname = getEnvOr("MQTTCLI_WEB_DB_HOST", "127.0.0.1"),
+                .username = getEnvOr("MQTTCLI_WEB_DB_USER", "root"),
+                .password = getEnvOr("MQTTCLI_WEB_DB_PASSWORD", "m00st3rm4nn"),
+                .database = getEnvOr("MQTTCLI_WEB_DB_NAME", "max"),
+                .port = getEnvPort("MQTTCLI_WEB_DB_PORT", 3306),
+                .socket = getEnvOr("MQTTCLI_WEB_DB_SOCKET", ""),
+                .flags = 0,
+            },
+            [](const database::mariadb::MariaDBState &state) {
+                if (state.connected) {
+                    VLOG(0) << "web-db MariaDB: Connected";
+                } else if (state.error != 0) {
+                    VLOG(0) << "web-db MariaDB: " << state.errorMessage << " [" << state.error
+                            << "]";
+                } else {
+                    VLOG(0) << "web-db MariaDB: Lost connection";
+                }
+            });
+
+        dashboardWebApp = std::make_unique<WebApp>();
+
+        dashboardWebApp->get("/api/measurements/stream", [] APPLICATION(req, res) {
+            if (web::http::ciContains(req->get("Accept"), "text/event-stream")) {
+                res->set({{"Content-Type", "text/event-stream"},
+                          {"Cache-Control", "no-cache"},
+                          {"Connection", "keep-alive"},
+                          {"Access-Control-Allow-Origin", "*"}});
+
+                res->sendHeader();
+
+                addSseClient(res);
+
+                nlohmann::json connected;
+                connected["ok"] = true;
+                connected["type"] = "connected";
+                sendSseToClient(res, connected);
+                replaySavedMeasurementsToClient(res);
+
+                if (webMariaDB) {
+                    webMariaDB->query(
+                        "SELECT device_id, ts, lat, lon, temp_c, tds_ppm, turb_ntu, ph_level "
+                        "FROM measurements "
+                        "ORDER BY ts ASC",
+                        [res](const MYSQL_ROW row) {
+                            if (row != nullptr) {
+                                nlohmann::json measurement;
+
+                                measurement["device_id"] = row[0] ? row[0] : "";
+                                measurement["ts"] = row[1] ? row[1] : "";
+
+                                if (row[2]) {
+                                    measurement["lat"] = std::atof(row[2]);
+                                } else {
+                                    measurement["lat"] = nullptr;
+                                }
+
+                                if (row[3]) {
+                                    measurement["lon"] = std::atof(row[3]);
+                                } else {
+                                    measurement["lon"] = nullptr;
+                                }
+
+                                if (row[4]) {
+                                    measurement["temp_c"] = std::atof(row[4]);
+                                } else {
+                                    measurement["temp_c"] = nullptr;
+                                }
+
+                                if (row[5]) {
+                                    measurement["tds_ppm"] = std::atof(row[5]);
+                                } else {
+                                    measurement["tds_ppm"] = nullptr;
+                                }
+
+                                if (row[6]) {
+                                    measurement["turb_ntu"] = std::atof(row[6]);
+                                } else {
+                                    measurement["turb_ntu"] = nullptr;
+                                }
+
+                                if (row[7]) {
+                                    measurement["ph_level"] = std::atof(row[7]);
+                                } else {
+                                    measurement["ph_level"] = nullptr;
+                                }
+
+                                sendSseToClient(res, measurement);
+                            }
+                        },
+                        [res](const std::string &errorString, unsigned int errorNumber) {
+                            nlohmann::json error;
+                            error["ok"] = false;
+                            error["type"] = "db_error";
+                            error["error"] = errorString;
+                            error["code"] = errorNumber;
+
+                            sendSseToClient(res, error);
+                        });
+                }
             } else {
-                VLOG(0) << "web-db MariaDB: Lost connection";
+                res->status(400).send("Expected Accept: text/event-stream\n");
             }
         });
 
-    WebApp webApp;
+        VLOG(0) << "mqttcli dashboard: serving frontend from '" << frontendRoot << "'";
+        dashboardWebApp->use(express::middleware::StaticMiddleware(frontendRoot));
 
-    webApp.get("/api/measurements/stream", [] APPLICATION(req, res) {
-        if (web::http::ciContains(req->get("Accept"), "text/event-stream")) {
-            res->set({{"Content-Type", "text/event-stream"},
-                      {"Cache-Control", "no-cache"},
-                      {"Connection", "keep-alive"},
-                      {"Access-Control-Allow-Origin", "*"}});
-
-            res->sendHeader();
-
-            addSseClient(res);
-
-            nlohmann::json connected;
-            connected["ok"] = true;
-            connected["type"] = "connected";
-            sendSseToClient(res, connected);
-            replaySavedMeasurementsToClient(res);
-
-            if (webMariaDB) {
-                webMariaDB->query(
-                    "SELECT device_id, ts, lat, lon, temp_c, tds_ppm, turb_ntu, ph_level "
-                    "FROM measurements "
-                    "ORDER BY ts ASC",
-                    [res](const MYSQL_ROW row) {
-                        if (row != nullptr) {
-                            nlohmann::json measurement;
-
-                            measurement["device_id"] = row[0] ? row[0] : "";
-                            measurement["ts"] = row[1] ? row[1] : "";
-
-                            if (row[2]) {
-                                measurement["lat"] = std::atof(row[2]);
-                            } else {
-                                measurement["lat"] = nullptr;
-                            }
-
-                            if (row[3]) {
-                                measurement["lon"] = std::atof(row[3]);
-                            } else {
-                                measurement["lon"] = nullptr;
-                            }
-
-                            if (row[4]) {
-                                measurement["temp_c"] = std::atof(row[4]);
-                            } else {
-                                measurement["temp_c"] = nullptr;
-                            }
-
-                            if (row[5]) {
-                                measurement["tds_ppm"] = std::atof(row[5]);
-                            } else {
-                                measurement["tds_ppm"] = nullptr;
-                            }
-
-                            if (row[6]) {
-                                measurement["turb_ntu"] = std::atof(row[6]);
-                            } else {
-                                measurement["turb_ntu"] = nullptr;
-                            }
-
-                            if (row[7]) {
-                                measurement["ph_level"] = std::atof(row[7]);
-                            } else {
-                                measurement["ph_level"] = nullptr;
-                            }
-
-                            sendSseToClient(res, measurement);
-                        }
-                    },
-                    [res](const std::string &errorString, unsigned int errorNumber) {
-                        nlohmann::json error;
-                        error["ok"] = false;
-                        error["type"] = "db_error";
-                        error["error"] = errorString;
-                        error["code"] = errorNumber;
-
-                        sendSseToClient(res, error);
-                    });
-            }
-        } else {
-            res->status(400).send("Expected Accept: text/event-stream\n");
-        }
-    });
-
-    webApp.use(express::middleware::StaticMiddleware("/home/max/src/PervasiveComputing/frontend"));
-
-    webApp.listen(8090, [](const WebApp::SocketAddress &, const core::socket::State &) {});
+        dashboardWebApp->listen(
+            dashboardPort, [](const WebApp::SocketAddress &socketAddress,
+                              const core::socket::State &state) {
+                reportListenState("mqttcli dashboard", socketAddress, state);
+            });
+    } else {
+        VLOG(0) << "mqttcli dashboard: disabled by MQTTCLI_DASHBOARD_DISABLED";
+    }
 
 #if defined(CONFIG_MQTTSUITE_CLI_TCP_IPV4)
     startClient<net::in::stream::legacy::SocketClient>( //
