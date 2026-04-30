@@ -19,6 +19,6 @@ void broadcastSse(const nlohmann::json &measurement);
 void setSavedMeasurementsReplayCallback(
     std::function<void(const std::shared_ptr<express::Response> &)> callback);
 
-void replaySavedMeasurementsToClient(const std::shared_ptr<express::Response> &res);
+bool replaySavedMeasurementsToClient(const std::shared_ptr<express::Response> &res);
 
 #endif

@@ -37,7 +37,7 @@ void setSavedMeasurementsReplayCallback(
     replayCallback = std::move(callback);
 }
 
-void replaySavedMeasurementsToClient(const std::shared_ptr<express::Response> &res) {
+bool replaySavedMeasurementsToClient(const std::shared_ptr<express::Response> &res) {
     std::function<void(const std::shared_ptr<express::Response> &)> callbackCopy;
 
     {
@@ -47,6 +47,7 @@ void replaySavedMeasurementsToClient(const std::shared_ptr<express::Response> &r
 
     if (callbackCopy) {
         callbackCopy(res);
+        return true;
     } else {
         nlohmann::json warning;
         warning["ok"] = false;
@@ -54,5 +55,6 @@ void replaySavedMeasurementsToClient(const std::shared_ptr<express::Response> &r
         warning["error"] = "No MQTT/DB client is ready yet";
 
         sendSseToClient(res, warning);
+        return false;
     }
 }

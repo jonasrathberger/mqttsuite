@@ -374,9 +374,8 @@ int main(int argc, char *argv[]) {
                 connected["ok"] = true;
                 connected["type"] = "connected";
                 sendSseToClient(res, connected);
-                replaySavedMeasurementsToClient(res);
 
-                if (webMariaDB) {
+                if (!replaySavedMeasurementsToClient(res) && webMariaDB) {
                     webMariaDB->query(
                         "SELECT device_id, ts, lat, lon, temp_c, tds_ppm, turb_ntu, ph_level "
                         "FROM measurements "
